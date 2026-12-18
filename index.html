@@ -164,7 +164,7 @@ const LS={get:(k,d=null)=>{try{const v=localStorage.getItem('fx_'+k);return v==n
 /* الكود بيتوحّد: أرقام عربية ← إنجليزية، وبدون مسافات أو علامات اتجاه مخفية، وحروف صغيرة. */
 const normCode=c=>String(c||'').normalize('NFKC').replace(/[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\u061c]/g,'').replace(/[\u0660-\u0669]/g,d=>d.charCodeAt(0)-0x660).replace(/[\u06f0-\u06f9]/g,d=>d.charCodeAt(0)-0x6f0).toLowerCase();
 /* شريط صغير تحت: رقم النسخة وحالة الاتصال — عشان نعرف إذا الجوال عليه آخر نسخة وواصل للسيرفر. */
-const APP_VER='6';
+const APP_VER='7';
 function setNet(ok,msg){let b=document.getElementById('netbar');if(!b){b=document.createElement('div');b.id='netbar';b.style.cssText='position:fixed;left:6px;top:calc(2px + env(safe-area-inset-top));z-index:99;font-size:10px;padding:1px 6px;border-radius:8px;background:#fff;opacity:.85;pointer-events:none';document.body.appendChild(b)}
   const q=(()=>{try{return JSON.parse(localStorage.getItem('fx_sob')||'[]').length}catch{return 0}})();
   b.textContent=`نسخة ${APP_VER} · `+(ok?'✅ متصل':'❌ '+(msg||'مش متصل'))+(q?` · ${q} بانتظار الإرسال`:'');b.style.color=ok?'#0f766e':'#b91c1c'}
@@ -511,6 +511,7 @@ function viewSet(){
   ${isMain()?`<p class="muted">⭐ <b>المسؤول المساعد</b> بيقدر يحط العائد وحركات الحساب، ويعدّل ويحذف أي إشي، زيك بالزبط. اضغط ⭐ جنب الاسم عشان تعطيه الصلاحية أو تشيلها.</p>`:''}
   ${st.members.map((m,i)=>isAdmin()?`<div style="display:flex;gap:6px;margin-bottom:6px"><input class="inp" style="flex:1" id="mem${i}" value="${esc(m)}" ${m===st.admin?'disabled':''}>${m===st.admin?`<span class="btn sm" style="white-space:nowrap">👑 المسؤول</span>`:isMain()?`<button class="btn sm ${subsOf().includes(m)?'':'ghost'}" style="white-space:nowrap" data-a="togsub" data-v="${esc(m)}">${subsOf().includes(m)?'⭐ مساعد':'☆ عادي'}</button>`:subsOf().includes(m)?`<span class="btn sm ghost" style="white-space:nowrap">⭐ مساعد</span>`:''}</div>`:`<div class="kv"><span>${esc(m)}</span><b>${roleOf(m)}</b></div>`).join('')}
   ${isAdmin()?`<input class="inp" id="memNew" placeholder="＋ إضافة شخص" style="margin-bottom:8px"><div class="fld"><label>العملة</label><input class="inp" id="curr" value="${esc(st.currency||'ج.م')}"></div><button class="btn" data-a="savemem">حفظ</button>`:''}</div>
+  ${isStandalone()?'':`<div class="card"><h3>📲 التطبيق على الجوال</h3><button class="btn full" data-a="install">ثبّت التطبيق على الشاشة الرئيسية</button></div>`}
   <div class="card"><h3>🔑 كود العيلة</h3><p class="muted">أعطي هذا الكود + رابط التطبيق للأهل عشان يدخلوا:</p>
   <div class="inp" style="direction:ltr;text-align:center;font-weight:800">${esc(S.code||'')}</div>
   <div class="row2" style="margin-top:8px"><button class="btn wa" data-a="invite">📲 ابعت دعوة واتساب</button></div></div>
@@ -616,12 +617,54 @@ document.addEventListener('click',async ev=>{
     if(new Set(members).size!==members.length)return toast('في أسماء مكررة');
     const subs=subsOf().map(x=>ren[x]||x).filter(x=>members.includes(x));
     DB.saveSettings(S.fid,{members,subs,currency:$('#curr').value.trim()||'ج.م'});toast('انحفظ ✅')}
+  else if(a==='install')showInstall(true);
   else if(a==='togsub'){if(!isMain())return;const subs=subsOf().includes(v)?subsOf().filter(x=>x!==v):[...subsOf(),v];
     DB.saveSettings(S.fid,{subs});toast(subs.includes(v)?`⭐ ${v} صار مسؤول مساعد`:`${v} رجع عضو عادي`)}
 });
 $('#ov').onclick=closeSheet;
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.settings){if(S.month!==curMonth()&&S.tab==='home'){} render()}});
 setInterval(()=>{if(!document.hidden&&S.settings&&!$('#sheet').innerHTML)render()},60e3);
+
+/* ---------- نافذة "ثبّت التطبيق" أول ما يفتحوا ---------- */
+const UA=navigator.userAgent;
+const isIOS=/iphone|ipad|ipod/i.test(UA)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const inApp=/FBAN|FBAV|Instagram|Line\/|Snapchat|; wv\)/i.test(UA);
+const isStandalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+let instEvt=null;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();instEvt=e;showInstall()});
+addEventListener('appinstalled',()=>{closeInstall();toast('✅ انضاف التطبيق على الشاشة الرئيسية')});
+function closeInstall(){document.getElementById('instbox')?.remove()}
+function showInstall(force){
+  if(isStandalone()||(!force&&Date.now()-(LS.get('instLater',0)||0)<864e5))return;
+  closeInstall();
+  let body;
+  if(instEvt)body=`<p>ثبّت "مصاريف البيت" على جوالك، وبيصير يفتح بكبسة وحدة من الشاشة الرئيسية زي أي تطبيق.</p>
+    <button class="btn full" style="font-size:17px;padding:13px" data-i="go">📲 ثبّت التطبيق هلأ</button>`;
+  else if(inApp)body=`<p>هاي الصفحة مفتوحة جوّا تطبيق ثاني، وما بتنضاف من هون.</p>
+    <p><b>افتح الرابط بـ Chrome</b> (أو Safari على الآيفون): اضغط ⋮ أو ⋯ فوق ← "فتح في المتصفح".</p>`;
+  else if(isIOS)body=`<p>ضيف التطبيق على الشاشة الرئيسية بـ 3 كبسات:</p>
+    <ol style="padding-right:20px;line-height:2">
+      <li>اضغط زر المشاركة <b style="font-size:18px">⬆️</b> (تحت بنص الشاشة، أو فوق على الآيباد)</li>
+      <li>انزل واختار <b>"إضافة إلى الشاشة الرئيسية"</b> ➕</li>
+      <li>اضغط <b>"إضافة"</b> فوق</li></ol>
+    <p class="muted">لازم يكون مفتوح بـ Safari.</p>`;
+  else body=`<p>ضيف التطبيق على الشاشة الرئيسية:</p>
+    <ol style="padding-right:20px;line-height:2">
+      <li>اضغط على <b>⋮</b> فوق بزاوية المتصفح</li>
+      <li>اختار <b>"تثبيت التطبيق"</b> أو <b>"إضافة إلى الشاشة الرئيسية"</b></li>
+      <li>اضغط <b>"تثبيت"</b> أو <b>"إضافة"</b></li></ol>`;
+  const d=document.createElement('div');d.id='instbox';
+  d.style.cssText='position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center';
+  d.innerHTML=`<div style="background:#fff;width:100%;max-width:520px;border-radius:20px 20px 0 0;padding:20px 18px calc(18px + env(safe-area-inset-bottom));text-align:right">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px"><img src="icon-192.png" style="width:52px;height:52px;border-radius:12px"><div><b style="font-size:18px">ثبّت التطبيق على جوالك</b><div class="muted">مجاني — ما بياخذ مساحة</div></div></div>
+    ${body}
+    <button class="btn ghost full" style="margin-top:8px" data-i="later">بعدين</button></div>`;
+  d.addEventListener('click',async e=>{const b=e.target.closest('[data-i]');if(e.target===d||b?.dataset.i==='later'){LS.set('instLater',Date.now());return closeInstall()}
+    if(b?.dataset.i==='go'&&instEvt){instEvt.prompt();const r=await instEvt.userChoice.catch(()=>null);instEvt=null;closeInstall();if(r?.outcome!=='accepted')LS.set('instLater',Date.now())}});
+  document.body.appendChild(d);
+}
+/* على أندرويد/Chrome بتطلع لحالها لما المتصفح يجهز. غير هيك (آيفون، Samsung، Firefox) بنطلعها بعد ثانيتين. */
+setTimeout(()=>{if(!instEvt)showInstall()},2000);
 
 /* ---------- تشغيل ---------- */
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
