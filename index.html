@@ -161,8 +161,10 @@ const ago=t=>{const s=(Date.now()-t)/1000;if(s<60)return'هلأ';if(s<3600)retur
 let toastT;function toast(m,ms=2600){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>t.style.display='none',ms)}
 const LS={get:(k,d=null)=>{try{const v=localStorage.getItem('fx_'+k);return v==null?d:JSON.parse(v)}catch{return d}},set:(k,v)=>localStorage.setItem('fx_'+k,JSON.stringify(v)),del:k=>localStorage.removeItem('fx_'+k)};
 
-async function familyId(code){
-  const txt='fx-family::'+code.trim().toLowerCase();
+/* الكود بيتوحّد: أرقام عربية ← إنجليزية، وبدون مسافات أو علامات اتجاه مخفية، وحروف صغيرة. */
+const normCode=c=>String(c||'').normalize('NFKC').replace(/[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\u061c]/g,'').replace(/[\u0660-\u0669]/g,d=>d.charCodeAt(0)-0x660).replace(/[\u06f0-\u06f9]/g,d=>d.charCodeAt(0)-0x6f0).toLowerCase();
+async function familyId(code,old){
+  const txt='fx-family::'+(old?String(code).trim().toLowerCase():normCode(code));
   if(crypto?.subtle){const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(txt));return[...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,32)}
   let a=0x811c9dc5,b=0x01000193,out='';for(let r=0;r<4;r++){let h=a^r;for(const ch of txt+r){h^=ch.charCodeAt(0);h=Math.imul(h,b)>>>0}out+=h.toString(16).padStart(8,'0')}return out;
 }
@@ -201,21 +203,21 @@ async function makeFirebase(cfg){
     del:(f,c,id)=>F.deleteDoc(F.doc(db,'families',f,c,id)).catch(onErr)};
 }
 
-/* Supabase: جدول واحد "entries"، كل عيلة بتشوف صفوفها بس (عن طريق ترويسة x-fid + RLS).
-   التسجيل بيتحفظ على الجوال أول، وبيتبعت لما يكون في نت. التحديث بين الأجهزة عن طريق broadcast + تحديث دوري. */
+/* Supabase بدون أي مكتبة خارجية (fetch عادي) عشان ما يفشل التحميل على أي جوال.
+   جدول واحد "entries"، كل عيلة بتشوف صفوفها بس (ترويسة x-fid + RLS).
+   التسجيل بيتحفظ على الجوال أول، وبيتبعت لما يكون في نت. التحديث بين الأجهزة كل 10 ثواني وعند فتح التطبيق. */
 async function makeSupabase(cfg){
-  const{createClient}=await import('https://esm.sh/@supabase/supabase-js@2.45.4');
-  let sb=null,cf=null,chan=null;const W=new Set();
+  const W=new Set();
   const ck=(f,c,m)=>`sc_${f}_${c}_${m||''}`;
   const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
-  function cli(f){
-    if(cf!==f){cf=f;sb=createClient(cfg.url,cfg.key,{global:{headers:{'x-fid':f}},auth:{persistSession:false,autoRefreshToken:false}});
-      chan=sb.channel('fx-'+f,{config:{broadcast:{self:false}}}).on('broadcast',{event:'chg'},()=>refresh()).subscribe()}
-    return sb}
+  async function api(f,path,opt={}){
+    const r=await fetch(cfg.url+'/rest/v1/'+path,{...opt,cache:'no-store',headers:{apikey:cfg.key,Authorization:'Bearer '+cfg.key,'x-fid':f,'Content-Type':'application/json',...(opt.headers||{})}});
+    if(!r.ok){const e=new Error((await r.text().catch(()=>''))||('HTTP '+r.status));e.status=r.status;throw e}
+    const t=await r.text();return t?JSON.parse(t):null}
+  const enc=encodeURIComponent;
   const emit=w=>{const l=LS.get(ck(w.f,w.c,w.m),null);if(l!=null)w.cb(l)};
   async function run(w){
-    try{let q=cli(w.f).from('entries').select('id,data').eq('fid',w.f).eq('col',w.c);if(w.m!=null)q=q.eq('month',w.m);
-      const{data,error}=await q;if(error)throw error;
+    try{const data=await api(w.f,`entries?select=id,data&fid=eq.${w.f}&col=eq.${enc(w.c)}`+(w.m!=null?`&month=eq.${enc(w.m)}`:''));
       const pending=LS.get('sob',[]).filter(o=>o.f===w.f&&o.c===w.c);
       let list=data.map(r=>({...r.data,id:r.id.slice(w.f.length+1)}));
       for(const o of pending){const i=list.findIndex(x=>x.id===o.id);if(o.del){if(i>=0)list.splice(i,1)}else{const nx={...o.d,id:o.id};if(w.m==null||nx.month===w.m){if(i>=0)list[i]=nx;else list.push(nx)}}}
@@ -230,20 +232,19 @@ async function makeSupabase(cfg){
   function current(f,c,id){for(const w of W)if(w.f===f&&w.c===c){const x=(LS.get(ck(f,c,w.m),[])||[]).find(x=>x.id===id);if(x)return x}return null}
   let flushing=null;
   function flush(){return flushing||(flushing=(async()=>{try{let q=LS.get('sob',[]);
-    while(q.length){const o=q[0];const s=cli(o.f);
-      const r=o.del?await s.from('entries').delete().eq('id',o.f+':'+o.id)
-        :await s.from('entries').upsert({id:o.f+':'+o.id,fid:o.f,col:o.c,month:o.d.month||null,data:o.d,updated_at:new Date().toISOString()});
-      if(r.error){if(!r.status)return false;console.error(r.error);toast('ما انحفظ: '+r.error.message,5000)}
-      q.shift();LS.set('sob',q)}return true}finally{flushing=null}})())}
+    while(q.length){const o=q[0];
+      try{if(o.del)await api(o.f,`entries?id=eq.${enc(o.f+':'+o.id)}`,{method:'DELETE'});
+        else await api(o.f,'entries',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({id:o.f+':'+o.id,fid:o.f,col:o.c,month:o.d.month||null,data:o.d,updated_at:new Date().toISOString()})});
+      }catch(e){if(!e.status||e.status>=500||e.status===408||e.status===429)return false;console.error(e);toast('ما انحفظ: '+e.message,5000)}
+      q=LS.get('sob',[]);q.shift();LS.set('sob',q)}return true}finally{flushing=null}})())}
   async function write(f,c,id,d,del){
     let full=null;if(!del){full={...(current(f,c,id)||{}),...d};delete full.id}
     applyLocal(f,c,id,full,del);
     const q=LS.get('sob',[]);q.push({f,c,id,d:full,del:!!del});LS.set('sob',q);
-    if(await flush()){try{chan&&chan.send({type:'broadcast',event:'chg',payload:{}})}catch{}}
-    else toast('انحفظ على الجوال — رح يتبعت أول ما يرجع النت 📶',3500);
+    if(!await flush())toast('انحفظ على الجوال — رح يتبعت أول ما يرجع النت 📶',3500);
   }
-  async function refresh(){await flush();W.forEach(run)}
-  setInterval(()=>{if(!document.hidden)refresh()},30000);
+  let busy=false;async function refresh(){if(busy)return;busy=true;try{await flush();await Promise.all([...W].map(run))}finally{busy=false}}
+  setInterval(()=>{if(!document.hidden)refresh()},10000);
   addEventListener('online',refresh);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
   const watch=(f,c,m,cb)=>{const w={f,c,m,cb};W.add(w);emit(w);run(w);return()=>W.delete(w)};
   return{mode:'cloud',
@@ -252,7 +253,14 @@ async function makeSupabase(cfg){
     watch:(f,c,m,cb)=>watch(f,c,m,cb),
     add:(f,c,d)=>write(f,c,uid(),d),
     put:(f,c,id,d)=>write(f,c,id,d),
-    del:(f,c,id)=>write(f,c,id,null,true)};
+    del:(f,c,id)=>write(f,c,id,null,true),
+    /* رفع بيانات "وضع التجربة" القديمة من هذا الجوال للسحابة. ما بيكتب فوق إعدادات عيلة موجودة. */
+    async importLocal(f,d){
+      const have=await api(f,`entries?select=id&fid=eq.${f}&col=eq.settings`);
+      const q=LS.get('sob',[]);
+      if(d.settings&&!have.length)q.push({f,c:'settings',id:'main',d:d.settings});
+      for(const c of['expenses','income','checkins'])for(const x of d[c]||[]){const{id,...rest}=x;if(id)q.push({f,c,id,d:rest})}
+      LS.set('sob',q);return flush()}};
 }
 
 /* ---------- الحالة ---------- */
@@ -328,12 +336,13 @@ function missedDays(member){
 /* ---------- العرض ---------- */
 function render(){
   const M=$('#main');
+  if(S.fid)keepUrl();
   if(!S.fid)return M.innerHTML=viewJoin();
   if(S.settings===undefined)return M.innerHTML=`<div class="center"><div class="logo">💰</div><p>جاري الاتصال...</p><p class="muted">أول مرة بدها نت</p><button class="btn ghost sm" data-a="logout">رجوع</button></div>`;
   if(S.settings===null)return M.innerHTML=viewSetup();
   if(!S.me)return M.innerHTML=viewPick();
   const t=S.tab;
-  M.innerHTML=(DB.mode==='local'?`<div class="demo">⚠️ وضع تجربة — البيانات على هذا الجهاز فقط. لازم تحط إعدادات Firebase عشان يتزامن مع الأهل.</div>`:'')+
+  M.innerHTML=(DB.mode==='local'?`<div class="demo">⚠️ وضع تجربة — البيانات على هذا الجهاز فقط. ما رح يتزامن مع الأهل.</div>`:'')+
     `<div class="top"><h1>${t==='home'?'💰 مصاريف البيت':t==='list'?'🧾 المصاريف':t==='stats'?'📊 الإحصائيات':t==='inc'?'🏦 كشف الحساب':'⚙️ الإعدادات'}</h1>
     ${t!=='set'?`<div class="mnav"><button data-a="mprev">›</button><span>${monthName(S.month)}</span><button data-a="mnext">‹</button></div>`:''}</div>`+
     ({home:viewHome,list:viewList,stats:viewStats,inc:viewInc,set:viewSet}[t])()+
@@ -555,16 +564,19 @@ function incSheet(x){
 /* ---------- الأحداث ---------- */
 const wa=t=>open('https://wa.me/?text='+encodeURIComponent(t),'_blank');
 const appUrl=()=>location.href.split('#')[0].split('?')[0];
+const linkWithCode=()=>appUrl()+'?k='+encodeURIComponent(S.code||'');
+/* الكود والاسم بيضلوا برابط الصفحة، عشان لما تنضاف للشاشة الرئيسية (خصوصاً آيفون، اللي بيعطيها ذاكرة لحالها) ما يطلب الكود مرة ثانية. */
+function keepUrl(){if(!S.code||!location.protocol.startsWith('http'))return;const u=linkWithCode()+(S.me?'&me='+encodeURIComponent(S.me):'');if(location.href!==u)try{history.replaceState(null,'',u)}catch{}}
 document.addEventListener('click',async ev=>{
   const el=ev.target.closest('[data-a]');if(el&&el.id==='ov')return;
   if(ev.target.id==='ov')return closeSheet();
   if(!el)return;ev.preventDefault();const a=el.dataset.a,v=el.dataset.v;
-  if(a==='join'){const c=$('#code').value.trim();if(c.length<6)return toast('الكود لازم 6 حروف على الأقل');S.code=c;S.fid=await familyId(c);LS.set('code',c);LS.set('fid',S.fid);startFamily()}
+  if(a==='join'){const c=$('#code').value.trim();if(normCode(c).length<6)return toast('الكود لازم 6 حروف على الأقل');S.code=c;S.fid=await familyId(c);LS.set('code',c);LS.set('fid',S.fid);await migrateLocal();startFamily()}
   else if(a==='setup'){const admin=$('#adm').value.trim();const ms=[1,2,3,4,5].map(i=>$('#m'+i).value.trim()).filter(Boolean);if(!admin)return toast('اكتب اسمك');if(!ms.length)return toast('اكتب اسم واحد على الأقل');
     const members=[admin,...ms.filter(m=>m!==admin)];if(new Set(members).size!==members.length)return toast('في أسماء مكررة');
     S.me=admin;LS.set('me',admin);DB.saveSettings(S.fid,{admin,members,currency:$('#curr').value.trim()||'ج.م',startDate:today(),createdAt:Date.now()})}
   else if(a==='pick'){S.me=v;LS.set('me',v);render()}
-  else if(a==='logout'){if(S.fid&&S.settings&&!confirm('بدك تطلع من العيلة على هذا الجوال؟ (البيانات ما بتنحذف)'))return;unsubs.forEach(u=>u&&u());unsubSettings&&unsubSettings();['fid','me'].forEach(LS.del);S.fid=null;S.me=null;S.settings=undefined;render()}
+  else if(a==='logout'){if(S.fid&&S.settings&&!confirm('بدك تطلع من العيلة على هذا الجوال؟ (البيانات ما بتنحذف)'))return;unsubs.forEach(u=>u&&u());unsubSettings&&unsubSettings();['fid','me'].forEach(LS.del);S.fid=null;S.me=null;S.settings=undefined;history.replaceState(null,'',appUrl());render()}
   else if(a==='changeme'){S.me=null;LS.del('me');render()}
   else if(a==='tab'){S.tab=v;render();scrollTo(0,0)}
   else if(a==='mprev'||a==='mnext'){const n=shiftMonth(S.month,a==='mprev'?-1:1);if(n>curMonth())return toast('هذا شهر لسا ما إجا');S.month=n;S.exp=[];S.inc=[];S.chk=[];watchMonth();render()}
@@ -577,7 +589,7 @@ document.addEventListener('click',async ev=>{
   else if(a==='close')closeSheet();
   else if(a==='fp'){S.fPerson=v;render()}else if(a==='fc'){S.fCat=v;render()}
   else if(a==='remind'){const not=S.settings.members.filter(m=>!recorded(m,today()));wa(`🔔 تذكير: لسا ما سجّل مصاريف اليوم: ${not.join('، ')}\nافتحوا التطبيق وسجّلوا الله يرضى عليكم 🙏 (وإذا ما صرفتوا شي اضغطوا "ما صرفت شي اليوم")\n${appUrl()}`)}
-  else if(a==='invite')wa(`السلام عليكم 👋\nنزّلوا تطبيق مصاريف البيت من هالرابط:\n${appUrl()}\n\nكود العيلة: ${S.code}\n\nبعد ما يفتح: من قائمة المتصفح اختاروا "إضافة إلى الشاشة الرئيسية"، وادخلوا الكود واختاروا اسمكم.`);
+  else if(a==='invite')wa(`السلام عليكم 👋\nنزّلوا تطبيق مصاريف البيت من هالرابط (الكود جوّاه، ما بدكم تكتبوه):\n${linkWithCode()}\n\nافتحوا الرابط واختاروا اسمكم، وبعدين من قائمة المتصفح اختاروا "إضافة إلى الشاشة الرئيسية".\n\n(احتياط) كود العيلة: ${S.code}`);
   else if(a==='share'){const C=calc(),inc=C.income,sp=C.spent;const bc={};realExp(S.exp).forEach(x=>bc[x.cat]=(bc[x.cat]||0)+ +x.amount);
     wa(`📊 ملخص مصاريف ${monthName(S.month)}\n💹 العائد: ${money(inc)}\n💸 المصروف: ${money(sp)}\n💰 المتبقي: ${money(inc-sp)}\n🏧 سحب كاش: ${money(C.wd)}${C.unexpl>0?`\n❓ كاش مش متسجّل وين انصرف: ${money(C.unexpl)}`:''}\n\n`+Object.entries(bc).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${CAT[k]?.e} ${CAT[k]?.n}: ${money(v)}`).join('\n'))}
   else if(a==='csv'){const C=calc(),L=ledger();const rows=[['التاريخ','الشخص','النوع','طريقة الدفع','ملاحظة','المبلغ','الرصيد'],...L.rows.map(r=>{const x=r.x;return r.k==='i'?[r.d,x.by,INC[x.type]?.n,'',x.note||'',x.type==='open'?x.amount:r.delta,r.bal??'']:[x.date,x.by,CAT[x.cat]?.n,isWd(x)?'':(x.pay==='cash'?'كاش':'من الحساب'),x.note||'',-x.amount,r.bal??'']}),[],['العائد',C.income],['المصروف',C.spent],['سحب كاش',C.wd],['كاش مش متسجّل',C.unexpl],['المتبقي',C.income-C.spent]];
@@ -594,7 +606,25 @@ setInterval(()=>{if(!document.hidden&&S.settings&&!$('#sheet').innerHTML)render(
 /* ---------- تشغيل ---------- */
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 try{DB=SUPABASE_CONFIG?await makeSupabase(SUPABASE_CONFIG):FIREBASE_CONFIG?await makeFirebase(FIREBASE_CONFIG):makeLocal()}catch(e){console.error(e);DB=makeLocal();toast('تعذّر الاتصال بقاعدة البيانات — شغّال بوضع التجربة',5000)}
-if(S.fid)startFamily();else render();
+
+/* ترحيل بيانات "وضع التجربة" (اللي انحفظت على الجوال بس) للسحابة. */
+async function migrateLocal(){
+  if(DB.mode!=='cloud'||!S.fid)return;
+  const fids=new Set([S.fid,LS.get('fid')]);if(S.code)fids.add(await familyId(S.code,true));
+  const keys=Object.keys(localStorage).filter(k=>k.startsWith('fxdemo_')&&fids.has(k.split('_')[1]));
+  if(!keys.length)return;
+  const d={};for(const k of keys){const n=k.split('_').slice(2).join('_');try{d[n]=JSON.parse(localStorage.getItem(k))}catch{}}
+  try{await DB.importLocal(S.fid,d);
+    for(const k of keys){localStorage.setItem('fxbak_'+k.slice(7),localStorage.getItem(k));localStorage.removeItem(k)}
+    toast('✅ انرفعت تسجيلاتك القديمة من هذا الجوال للكل',4000)}
+  catch(e){console.warn('migrate later',e)}
+}
+/* الكود من الرابط (?k=...&me=...) */
+{const q=new URLSearchParams(location.search);const k=q.get('k'),m=q.get('me');
+  if(k&&normCode(k).length>=6&&normCode(k)!==normCode(S.code||'')){S.code=k;LS.set('code',k);S.me=null;LS.del('me');S.fid=await familyId(k);LS.set('fid',S.fid)}
+  if(m&&!S.me&&S.code){S.me=m;LS.set('me',m)}}
+if(S.code){const nf=await familyId(S.code);if(nf!==S.fid){S.fid=nf;LS.set('fid',nf)}}
+if(S.fid){await migrateLocal();startFamily();addEventListener('online',migrateLocal)}else render();
 </script>
 </body>
 </html>
