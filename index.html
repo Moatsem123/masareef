@@ -164,7 +164,7 @@ const LS={get:(k,d=null)=>{try{const v=localStorage.getItem('fx_'+k);return v==n
 /* الكود بيتوحّد: أرقام عربية ← إنجليزية، وبدون مسافات أو علامات اتجاه مخفية، وحروف صغيرة. */
 const normCode=c=>String(c||'').normalize('NFKC').replace(/[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\u061c]/g,'').replace(/[\u0660-\u0669]/g,d=>d.charCodeAt(0)-0x660).replace(/[\u06f0-\u06f9]/g,d=>d.charCodeAt(0)-0x6f0).toLowerCase();
 /* شريط صغير تحت: رقم النسخة وحالة الاتصال — عشان نعرف إذا الجوال عليه آخر نسخة وواصل للسيرفر. */
-const APP_VER='5';
+const APP_VER='6';
 function setNet(ok,msg){let b=document.getElementById('netbar');if(!b){b=document.createElement('div');b.id='netbar';b.style.cssText='position:fixed;left:6px;top:calc(2px + env(safe-area-inset-top));z-index:99;font-size:10px;padding:1px 6px;border-radius:8px;background:#fff;opacity:.85;pointer-events:none';document.body.appendChild(b)}
   const q=(()=>{try{return JSON.parse(localStorage.getItem('fx_sob')||'[]').length}catch{return 0}})();
   b.textContent=`نسخة ${APP_VER} · `+(ok?'✅ متصل':'❌ '+(msg||'مش متصل'))+(q?` · ${q} بانتظار الإرسال`:'');b.style.color=ok?'#0f766e':'#b91c1c'}
@@ -315,7 +315,12 @@ const incVal=x=>x.type==='minus'?-x.amount:+x.amount;
 const incTotal=a=>a.filter(x=>['base','plus','minus'].includes(x.type)).reduce((t,x)=>t+incVal(x),0);
 const isWd=x=>x.cat==='wd';
 const realExp=a=>a.filter(x=>!isWd(x));
-const isAdmin=()=>S.settings&&S.me===S.settings.admin;
+/* المسؤول الأساسي + المسؤولين المساعدين (subs): الكل بيقدر يحط عوائد وحركات ويعدّل ويحذف زي المسؤول بالزبط.
+   بس المسؤول الأساسي هو اللي بيعيّن أو بيشيل المساعدين. */
+const subsOf=()=>S.settings?.subs||[];
+const isMain=()=>!!S.settings&&S.me===S.settings.admin;
+const isAdmin=()=>isMain()||(!!S.settings&&subsOf().includes(S.me));
+const roleOf=m=>m===S.settings?.admin?'المسؤول':subsOf().includes(m)?'مسؤول مساعد':'';
 function recorded(member,date,exp=S.exp,chk=S.chk){return exp.some(e=>!isWd(e)&&e.by===member&&e.date===date)||chk.some(c=>c.by===member&&c.date===date)}
 /* الحسبة: السحب الكاش بيطلع من الحساب، ومصاريف الكاش لازم تغطي السحب */
 function calc(exp=S.exp,inc=S.inc){
@@ -378,7 +383,7 @@ ${[1,2,3,4].map(i=>`<input class="inp" style="margin-bottom:6px" id="m${i}" plac
 <p class="muted" style="text-align:center"><a href="#" data-a="logout">غيّر كود العيلة</a></p></div></div>`}
 
 function viewPick(){return`<div class="center"><div class="logo">🙋</div><h2>مين أنت؟</h2><p class="muted">اختار اسمك (مرة وحدة بس على هذا الجوال)</p>
-<div class="card">${S.settings.members.map(m=>`<button class="btn ${m===S.settings.admin?'':'sec'} full" style="margin-bottom:8px" data-a="pick" data-v="${esc(m)}">${esc(m)}${m===S.settings.admin?' (المسؤول)':''}</button>`).join('')}</div>
+<div class="card">${S.settings.members.map(m=>`<button class="btn ${m===S.settings.admin?'':'sec'} full" style="margin-bottom:8px" data-a="pick" data-v="${esc(m)}">${esc(m)}${roleOf(m)?' ('+roleOf(m)+')':''}</button>`).join('')}</div>
 <a href="#" data-a="logout" class="muted">غيّر كود العيلة</a></div>`}
 
 function viewHome(){
@@ -479,7 +484,7 @@ function viewInc(){
   let h=`<div class="card hero"><small style="text-align:center">${L.hasOpen?'رصيد الحساب حسب التطبيق':'صافي حركة الحساب هالشهر'}</small><div class="big">${money(L.bal)}</div>
   <div class="row"><div><small>العائد</small><b>${fmt(C.income)}</b></div><div><small>طلع من الحساب</small><b>${fmt(C.wd+C.bankE)}</b></div><div><small>العائد − المصروف</small><b>${fmt(C.income-C.spent)}</b></div></div></div>`;
   if(isAdmin())h+=`<div class="row2" style="margin-bottom:12px"><button class="btn" data-a="addinc">＋ حركة على الحساب</button>${!incTotal(S.inc)&&incTotal(S.pinc)?`<button class="btn sec" data-a="copyinc">عائد زي الشهر الماضي</button>`:''}</div>`;
-  else h+=`<div class="note blu"><div class="ic">ℹ️</div><div>العائد ورصيد الحساب بيحطهم ${esc(S.settings.admin)}. أي تغيير بيوصلكم هون وعلى الرئيسية.</div></div>`;
+  else h+=`<div class="note blu"><div class="ic">ℹ️</div><div>العائد ورصيد الحساب بيحطهم ${[S.settings.admin,...subsOf()].map(esc).join(' أو ')}. أي تغيير بيوصلكم هون وعلى الرئيسية.</div></div>`;
   if(!L.hasOpen&&isAdmin())h+=`<div class="note amb"><div class="ic">🏦</div><div>حط <b>رصيد أول الشهر</b> من تطبيق البنك عشان يطلع الرصيد بعد كل حركة زي كشف البنك بالظبط.</div></div>`;
   if(chk&&L.hasOpen){const diff=L.bal-chk.amount;
     h+=Math.abs(diff)<1?`<div class="note grn"><div class="ic">✅</div><div>رصيد البنك الفعلي (${money(chk.amount)}) مطابق للتطبيق. كل إشي متسجّل!</div></div>`
@@ -498,12 +503,13 @@ function viewInc(){
 
 function viewSet(){
   const st=S.settings;
-  return`<div class="card"><h3>👤 أنا</h3><div class="kv"><span>اسمي على هذا الجوال</span><b>${esc(S.me)}${isAdmin()?' (المسؤول)':''}</b></div><button class="btn ghost sm" data-a="changeme">مش أنا؟ غيّر الاسم</button></div>
+  return`<div class="card"><h3>👤 أنا</h3><div class="kv"><span>اسمي على هذا الجوال</span><b>${esc(S.me)}${roleOf(S.me)?' ('+roleOf(S.me)+')':''}</b></div><button class="btn ghost sm" data-a="changeme">مش أنا؟ غيّر الاسم</button></div>
   <div class="card"><h3>🔔 الإشعارات</h3><p class="muted">بيوصلك إشعار لما حدا يسجل أو يتغير العائد (والتطبيق مفتوح أو بالخلفية).</p>
   <button class="btn sec" data-a="notif">${'Notification'in window&&Notification.permission==='granted'?'✅ الإشعارات مفعّلة':'فعّل الإشعارات'}</button>
   <p class="muted">💡 للتذكير اليومي المضمون: اعمل منبّه على الجوال كل يوم الساعة 9 بالليل باسم "سجّل المصاريف".</p></div>
   <div class="card"><h3>👨‍👩‍👧‍👦 العيلة</h3>
-  ${st.members.map((m,i)=>isAdmin()?`<div class="row2" style="margin-bottom:6px"><input class="inp" id="mem${i}" value="${esc(m)}" ${m===st.admin?'disabled':''}></div>`:`<div class="kv"><span>${esc(m)}</span><b>${m===st.admin?'المسؤول':''}</b></div>`).join('')}
+  ${isMain()?`<p class="muted">⭐ <b>المسؤول المساعد</b> بيقدر يحط العائد وحركات الحساب، ويعدّل ويحذف أي إشي، زيك بالزبط. اضغط ⭐ جنب الاسم عشان تعطيه الصلاحية أو تشيلها.</p>`:''}
+  ${st.members.map((m,i)=>isAdmin()?`<div style="display:flex;gap:6px;margin-bottom:6px"><input class="inp" style="flex:1" id="mem${i}" value="${esc(m)}" ${m===st.admin?'disabled':''}>${m===st.admin?`<span class="btn sm" style="white-space:nowrap">👑 المسؤول</span>`:isMain()?`<button class="btn sm ${subsOf().includes(m)?'':'ghost'}" style="white-space:nowrap" data-a="togsub" data-v="${esc(m)}">${subsOf().includes(m)?'⭐ مساعد':'☆ عادي'}</button>`:subsOf().includes(m)?`<span class="btn sm ghost" style="white-space:nowrap">⭐ مساعد</span>`:''}</div>`:`<div class="kv"><span>${esc(m)}</span><b>${roleOf(m)}</b></div>`).join('')}
   ${isAdmin()?`<input class="inp" id="memNew" placeholder="＋ إضافة شخص" style="margin-bottom:8px"><div class="fld"><label>العملة</label><input class="inp" id="curr" value="${esc(st.currency||'ج.م')}"></div><button class="btn" data-a="savemem">حفظ</button>`:''}</div>
   <div class="card"><h3>🔑 كود العيلة</h3><p class="muted">أعطي هذا الكود + رابط التطبيق للأهل عشان يدخلوا:</p>
   <div class="inp" style="direction:ltr;text-align:center;font-weight:800">${esc(S.code||'')}</div>
@@ -606,8 +612,12 @@ document.addEventListener('click',async ev=>{
     const csv='﻿'+rows.map(r=>r.map(c=>`"${String(c??'').replace(/"/g,'""')}"`).join(',')).join('\n');
     const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));l.download=`مصاريف-${S.month}.csv`;l.click()}
   else if(a==='notif'){if(!('Notification'in window))return toast('جوالك ما بيدعم الإشعارات من المتصفح. على الآيفون لازم تضيف التطبيق للشاشة الرئيسية أول.',5000);const p=await Notification.requestPermission();toast(p==='granted'?'تم تفعيل الإشعارات ✅':'ما انسمح بالإشعارات');render()}
-  else if(a==='savemem'){const st=S.settings;const members=st.members.map((m,i)=>m===st.admin?m:$('#mem'+i).value.trim()).filter(Boolean);const n=$('#memNew').value.trim();if(n&&!members.includes(n))members.push(n);
-    DB.saveSettings(S.fid,{members,currency:$('#curr').value.trim()||'ج.م'});toast('انحفظ ✅')}
+  else if(a==='savemem'){const st=S.settings;const ren={};const members=st.members.map((m,i)=>{if(m===st.admin)return m;const nv=$('#mem'+i).value.trim();if(nv&&nv!==m)ren[m]=nv;return nv}).filter(Boolean);const n=$('#memNew').value.trim();if(n&&!members.includes(n))members.push(n);
+    if(new Set(members).size!==members.length)return toast('في أسماء مكررة');
+    const subs=subsOf().map(x=>ren[x]||x).filter(x=>members.includes(x));
+    DB.saveSettings(S.fid,{members,subs,currency:$('#curr').value.trim()||'ج.م'});toast('انحفظ ✅')}
+  else if(a==='togsub'){if(!isMain())return;const subs=subsOf().includes(v)?subsOf().filter(x=>x!==v):[...subsOf(),v];
+    DB.saveSettings(S.fid,{subs});toast(subs.includes(v)?`⭐ ${v} صار مسؤول مساعد`:`${v} رجع عضو عادي`)}
 });
 $('#ov').onclick=closeSheet;
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.settings){if(S.month!==curMonth()&&S.tab==='home'){} render()}});
