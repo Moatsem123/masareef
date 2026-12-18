@@ -163,6 +163,11 @@ const LS={get:(k,d=null)=>{try{const v=localStorage.getItem('fx_'+k);return v==n
 
 /* الكود بيتوحّد: أرقام عربية ← إنجليزية، وبدون مسافات أو علامات اتجاه مخفية، وحروف صغيرة. */
 const normCode=c=>String(c||'').normalize('NFKC').replace(/[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\u061c]/g,'').replace(/[\u0660-\u0669]/g,d=>d.charCodeAt(0)-0x660).replace(/[\u06f0-\u06f9]/g,d=>d.charCodeAt(0)-0x6f0).toLowerCase();
+/* شريط صغير تحت: رقم النسخة وحالة الاتصال — عشان نعرف إذا الجوال عليه آخر نسخة وواصل للسيرفر. */
+const APP_VER='5';
+function setNet(ok,msg){let b=document.getElementById('netbar');if(!b){b=document.createElement('div');b.id='netbar';b.style.cssText='position:fixed;left:6px;top:calc(2px + env(safe-area-inset-top));z-index:99;font-size:10px;padding:1px 6px;border-radius:8px;background:#fff;opacity:.85;pointer-events:none';document.body.appendChild(b)}
+  const q=(()=>{try{return JSON.parse(localStorage.getItem('fx_sob')||'[]').length}catch{return 0}})();
+  b.textContent=`نسخة ${APP_VER} · `+(ok?'✅ متصل':'❌ '+(msg||'مش متصل'))+(q?` · ${q} بانتظار الإرسال`:'');b.style.color=ok?'#0f766e':'#b91c1c'}
 async function familyId(code,old){
   const txt='fx-family::'+(old?String(code).trim().toLowerCase():normCode(code));
   if(crypto?.subtle){const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(txt));return[...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,32)}
@@ -211,9 +216,10 @@ async function makeSupabase(cfg){
   const ck=(f,c,m)=>`sc_${f}_${c}_${m||''}`;
   const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
   async function api(f,path,opt={}){
-    const r=await fetch(cfg.url+'/rest/v1/'+path,{...opt,cache:'no-store',headers:{apikey:cfg.key,Authorization:'Bearer '+cfg.key,'x-fid':f,'Content-Type':'application/json',...(opt.headers||{})}});
-    if(!r.ok){const e=new Error((await r.text().catch(()=>''))||('HTTP '+r.status));e.status=r.status;throw e}
-    const t=await r.text();return t?JSON.parse(t):null}
+    let r;try{r=await fetch(cfg.url+'/rest/v1/'+path,{...opt,cache:'no-store',headers:{apikey:cfg.key,Authorization:'Bearer '+cfg.key,'x-fid':f,'Content-Type':'application/json',...(opt.headers||{})}})}
+    catch(e){setNet(false,'ما وصل للسيرفر');throw e}
+    if(!r.ok){setNet(false,'السيرفر رفض: '+r.status);const e=new Error((await r.text().catch(()=>''))||('HTTP '+r.status));e.status=r.status;throw e}
+    setNet(true);const t=await r.text();return t?JSON.parse(t):null}
   const enc=encodeURIComponent;
   const emit=w=>{const l=LS.get(ck(w.f,w.c,w.m),null);if(l!=null)w.cb(l)};
   async function run(w,tries=0){
