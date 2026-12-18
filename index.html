@@ -118,6 +118,8 @@ nav.tabs button.on{color:var(--pri)}
    ⚙️ الإعداد: الصق هنا إعدادات Firebase تبعك (شوف ملف "دليل-التنزيل.md")
    إذا خليتها null بيشتغل التطبيق "وضع تجربة" على جهاز واحد فقط بدون مزامنة.
    ================================================================ */
+// المفتاح هذا "publishable" يعني مسموح يكون ظاهر بالمتصفح؛ الحماية من قواعد RLS + كود العيلة.
+const SUPABASE_CONFIG = { url: "https://jgxoqoyoqpcsxvxpfsce.supabase.co", key: "sb_publishable_YmTeN0EYzUX43m6EUFjDgQ_mdpw2kMw" };
 const FIREBASE_CONFIG = null;
 /* مثال:
 const FIREBASE_CONFIG = {
@@ -197,6 +199,60 @@ async function makeFirebase(cfg){
     add:(f,c,d)=>F.addDoc(col(f,c),d).catch(onErr),
     put:(f,c,id,d)=>F.setDoc(F.doc(db,'families',f,c,id),d,{merge:true}).catch(onErr),
     del:(f,c,id)=>F.deleteDoc(F.doc(db,'families',f,c,id)).catch(onErr)};
+}
+
+/* Supabase: جدول واحد "entries"، كل عيلة بتشوف صفوفها بس (عن طريق ترويسة x-fid + RLS).
+   التسجيل بيتحفظ على الجوال أول، وبيتبعت لما يكون في نت. التحديث بين الأجهزة عن طريق broadcast + تحديث دوري. */
+async function makeSupabase(cfg){
+  const{createClient}=await import('https://esm.sh/@supabase/supabase-js@2.45.4');
+  let sb=null,cf=null,chan=null;const W=new Set();
+  const ck=(f,c,m)=>`sc_${f}_${c}_${m||''}`;
+  const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
+  function cli(f){
+    if(cf!==f){cf=f;sb=createClient(cfg.url,cfg.key,{global:{headers:{'x-fid':f}},auth:{persistSession:false,autoRefreshToken:false}});
+      chan=sb.channel('fx-'+f,{config:{broadcast:{self:false}}}).on('broadcast',{event:'chg'},()=>refresh()).subscribe()}
+    return sb}
+  const emit=w=>{const l=LS.get(ck(w.f,w.c,w.m),null);if(l!=null)w.cb(l)};
+  async function run(w){
+    try{let q=cli(w.f).from('entries').select('id,data').eq('fid',w.f).eq('col',w.c);if(w.m!=null)q=q.eq('month',w.m);
+      const{data,error}=await q;if(error)throw error;
+      const pending=LS.get('sob',[]).filter(o=>o.f===w.f&&o.c===w.c);
+      let list=data.map(r=>({...r.data,id:r.id.slice(w.f.length+1)}));
+      for(const o of pending){const i=list.findIndex(x=>x.id===o.id);if(o.del){if(i>=0)list.splice(i,1)}else{const nx={...o.d,id:o.id};if(w.m==null||nx.month===w.m){if(i>=0)list[i]=nx;else list.push(nx)}}}
+      LS.set(ck(w.f,w.c,w.m),list);w.cb(list)}
+    catch(e){console.warn(e);if(LS.get(ck(w.f,w.c,w.m),null)!=null)emit(w);else if(w.c!=='settings')w.cb([]);else toast('ما في اتصال — بدها نت أول مرة',4000)}
+  }
+  function applyLocal(f,c,id,d,del){
+    for(const w of W){if(w.f!==f||w.c!==c)continue;const k=ck(f,c,w.m);const list=LS.get(k,[])||[];const i=list.findIndex(x=>x.id===id);
+      if(del){if(i>=0)list.splice(i,1)}else{const nx={...d,id};const fits=w.m==null||nx.month===w.m;if(i>=0){if(fits)list[i]=nx;else list.splice(i,1)}else if(fits)list.push(nx)}
+      LS.set(k,list);w.cb(list)}
+  }
+  function current(f,c,id){for(const w of W)if(w.f===f&&w.c===c){const x=(LS.get(ck(f,c,w.m),[])||[]).find(x=>x.id===id);if(x)return x}return null}
+  let flushing=null;
+  function flush(){return flushing||(flushing=(async()=>{try{let q=LS.get('sob',[]);
+    while(q.length){const o=q[0];const s=cli(o.f);
+      const r=o.del?await s.from('entries').delete().eq('id',o.f+':'+o.id)
+        :await s.from('entries').upsert({id:o.f+':'+o.id,fid:o.f,col:o.c,month:o.d.month||null,data:o.d,updated_at:new Date().toISOString()});
+      if(r.error){if(!r.status)return false;console.error(r.error);toast('ما انحفظ: '+r.error.message,5000)}
+      q.shift();LS.set('sob',q)}return true}finally{flushing=null}})())}
+  async function write(f,c,id,d,del){
+    let full=null;if(!del){full={...(current(f,c,id)||{}),...d};delete full.id}
+    applyLocal(f,c,id,full,del);
+    const q=LS.get('sob',[]);q.push({f,c,id,d:full,del:!!del});LS.set('sob',q);
+    if(await flush()){try{chan&&chan.send({type:'broadcast',event:'chg',payload:{}})}catch{}}
+    else toast('انحفظ على الجوال — رح يتبعت أول ما يرجع النت 📶',3500);
+  }
+  async function refresh(){await flush();W.forEach(run)}
+  setInterval(()=>{if(!document.hidden)refresh()},30000);
+  addEventListener('online',refresh);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+  const watch=(f,c,m,cb)=>{const w={f,c,m,cb};W.add(w);emit(w);run(w);return()=>W.delete(w)};
+  return{mode:'cloud',
+    watchSettings:(f,cb)=>watch(f,'settings',null,l=>cb(l.find(x=>x.id==='main')||null)),
+    saveSettings:(f,d)=>write(f,'settings','main',d),
+    watch:(f,c,m,cb)=>watch(f,c,m,cb),
+    add:(f,c,d)=>write(f,c,uid(),d),
+    put:(f,c,id,d)=>write(f,c,id,d),
+    del:(f,c,id)=>write(f,c,id,null,true)};
 }
 
 /* ---------- الحالة ---------- */
@@ -463,7 +519,7 @@ function expSheet(x){
   Q('[data-p]').forEach(b=>b.onclick=()=>{pay=b.dataset.p;Q('[data-p]').forEach(o=>o.classList.toggle('on',o===b))});
   const setK=k=>{kind=k;Q('[data-k]').forEach(o=>o.classList.toggle('on',o.dataset.k===k));$('#expOnly').style.display=k==='wd'?'none':'';$('#wdHint').style.display=k==='wd'?'':'none'};
   Q('[data-k]').forEach(b=>b.onclick=()=>setK(b.dataset.k));setK(kind);
-  if(!x)setTimeout(()=>$('#amt').focus(),150);
+  if(!x)setTimeout(()=>$('#amt')?.focus(),150);
   $('#save').onclick=()=>{
     const amount=parseFloat(String($('#amt').value).replace(',','.'));const date=$('#dt').value;
     if(!(amount>0))return toast('اكتب المبلغ');if(kind==='exp'&&!cat)return toast('اختار النوع');if(!date)return toast('اختار التاريخ');
@@ -537,7 +593,7 @@ setInterval(()=>{if(!document.hidden&&S.settings&&!$('#sheet').innerHTML)render(
 
 /* ---------- تشغيل ---------- */
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
-try{DB=FIREBASE_CONFIG?await makeFirebase(FIREBASE_CONFIG):makeLocal()}catch(e){console.error(e);DB=makeLocal();toast('تعذّر الاتصال بـ Firebase — شغّال بوضع التجربة',5000)}
+try{DB=SUPABASE_CONFIG?await makeSupabase(SUPABASE_CONFIG):FIREBASE_CONFIG?await makeFirebase(FIREBASE_CONFIG):makeLocal()}catch(e){console.error(e);DB=makeLocal();toast('تعذّر الاتصال بقاعدة البيانات — شغّال بوضع التجربة',5000)}
 if(S.fid)startFamily();else render();
 </script>
 </body>
