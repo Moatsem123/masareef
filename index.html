@@ -216,8 +216,10 @@ async function makeSupabase(cfg){
     const t=await r.text();return t?JSON.parse(t):null}
   const enc=encodeURIComponent;
   const emit=w=>{const l=LS.get(ck(w.f,w.c,w.m),null);if(l!=null)w.cb(l)};
-  async function run(w){
+  async function run(w,tries=0){
+    const v=ver;
     try{const data=await api(w.f,`entries?select=id,data&fid=eq.${w.f}&col=eq.${enc(w.c)}`+(w.m!=null?`&month=eq.${enc(w.m)}`:''));
+      if(v!==ver&&tries<3)return run(w,tries+1); // انبعت تسجيل وإحنا بنقرأ — اقرأ من جديد عشان ما يختفي
       const pending=LS.get('sob',[]).filter(o=>o.f===w.f&&o.c===w.c);
       let list=data.map(r=>({...r.data,id:r.id.slice(w.f.length+1)}));
       for(const o of pending){const i=list.findIndex(x=>x.id===o.id);if(o.del){if(i>=0)list.splice(i,1)}else{const nx={...o.d,id:o.id};if(w.m==null||nx.month===w.m){if(i>=0)list[i]=nx;else list.push(nx)}}}
@@ -230,13 +232,15 @@ async function makeSupabase(cfg){
       LS.set(k,list);w.cb(list)}
   }
   function current(f,c,id){for(const w of W)if(w.f===f&&w.c===c){const x=(LS.get(ck(f,c,w.m),[])||[]).find(x=>x.id===id);if(x)return x}return null}
-  let flushing=null;
-  function flush(){return flushing||(flushing=(async()=>{try{let q=LS.get('sob',[]);
+  let flushing=null,ver=0;
+  /* ملاحظة: الـ finally لازم تنربط بعد ما ينحفظ الوعد، وإلا لما الطابور فاضي بيعلق flush للأبد. */
+  function flush(){if(!flushing)flushing=doFlush().finally(()=>{flushing=null});return flushing}
+  async function doFlush(){{let q=LS.get('sob',[]);
     while(q.length){const o=q[0];
       try{if(o.del)await api(o.f,`entries?id=eq.${enc(o.f+':'+o.id)}`,{method:'DELETE'});
         else await api(o.f,'entries',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({id:o.f+':'+o.id,fid:o.f,col:o.c,month:o.d.month||null,data:o.d,updated_at:new Date().toISOString()})});
       }catch(e){if(!e.status||e.status>=500||e.status===408||e.status===429)return false;console.error(e);toast('ما انحفظ: '+e.message,5000)}
-      q=LS.get('sob',[]);q.shift();LS.set('sob',q)}return true}finally{flushing=null}})())}
+      q=LS.get('sob',[]);q.shift();LS.set('sob',q);ver++}return true}}
   async function write(f,c,id,d,del){
     let full=null;if(!del){full={...(current(f,c,id)||{}),...d};delete full.id}
     applyLocal(f,c,id,full,del);
